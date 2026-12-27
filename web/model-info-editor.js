@@ -516,11 +516,17 @@ app.registerExtension({
       const origFetchApi = app.api.fetchApi.bind(app.api);
       app.api.fetchApi = async (route, options) => {
         const resp = await origFetchApi(route, options);
-        if (typeof route !== "string" || !route.startsWith("/view_metadata/") || !resp.ok) return resp;
+        // 兼容 /view_metadata/ 与 /api/view_metadata/ 两种路由；
+        // 官方 LoRA 的 safetensors 无 __metadata__ 头时后端返回 404，也需用 .metadata.json 补齐
+        const META_PREFIX = "/view_metadata/";
+        if (typeof route !== "string" || resp.status >= 500) return resp;
+        const pos = route.indexOf(META_PREFIX);
+        if (pos === -1) return resp;
         try {
-          const qIndex = route.indexOf("?");
-          const dir = decodeURIComponent(route.slice("/view_metadata/".length, qIndex === -1 ? undefined : qIndex).split("/")[0]);
-          const filename = new URLSearchParams(qIndex === -1 ? "" : route.slice(qIndex + 1)).get("filename") || "";
+          const tail = route.slice(pos + META_PREFIX.length);
+          const qIndex = tail.indexOf("?");
+          const dir = decodeURIComponent((qIndex === -1 ? tail : tail.slice(0, qIndex)).split("/")[0]);
+          const filename = new URLSearchParams(qIndex === -1 ? "" : tail.slice(qIndex + 1)).get("filename") || "";
           const key = `${dir}/${filename}`;
           let extra = (window[OVERRIDES_KEY] || {})[key] || null;
           let previewUrl = "";
@@ -563,7 +569,7 @@ app.registerExtension({
               merged["modelspec.image"] = previewUrl;
             }
             return new Response(JSON.stringify(merged), {
-              status: resp.status,
+              status: 200,
               headers: { "Content-Type": "application/json" },
             });
           }
