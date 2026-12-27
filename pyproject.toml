@@ -12,5 +12,5 @@ Documentation = "https://github.com/<your-username>/<your-repo>#readme"
 "Bug Tracker" = "https://github.com/<your-username>/<your-repo>/issues"
 
 [tool.comfy]
-PublisherId = "<your-publisher-id>"
+PublisherId = "hhxx"
 DisplayName = "Model Info Editor"
