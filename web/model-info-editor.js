@@ -545,7 +545,10 @@ app.registerExtension({
             }
           }
           if (extra || previewUrl) {
-            const body = await resp.clone().json();
+            // 部分官方 LoRA 的 safetensors 无 __metadata__ 头，/view_metadata 返回空 body，
+            // 此时 .json() 会抛错导致整段注入被跳过；空 body 视为 {}
+            let body = {};
+            try { body = await resp.clone().json(); } catch (_) { body = {}; }
             const merged = { ...(body || {}) };
             for (const [k, v] of Object.entries(extra || {})) {
               merged[k] = v;
