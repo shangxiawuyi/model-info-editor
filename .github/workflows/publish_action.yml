@@ -1,12 +1,9 @@
 name: Publish to Comfy registry
 
+# Manual trigger only: Registry versions are immutable once published.
+# Set REGISTRY_ACCESS_TOKEN in repo Settings -> Secrets first, then run this workflow.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "pyproject.toml"
 
 jobs:
   publish-node:
