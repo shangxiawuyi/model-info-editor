@@ -118,15 +118,29 @@ def _exact_case_path(base: str, rel_candidate: str):
 def locate_anywhere(hint: str) -> dict:
     """当无法从缩略图 URL 得到目录时，在所有允许的模型目录中按名称定位。"""
     errors = []
-    for directory in folder_paths.folder_names_and_paths:
-        if directory in FOLDER_BLACKLIST:
-            continue
-        folders = folder_paths.folder_names_and_paths[directory][0]
-        for idx in range(len(folders)):
-            try:
-                return resolve_model(directory, idx, hint)
-            except StoreError as exc:
-                errors.append(str(exc))
+    clean = _normalize_hint(hint).replace("\\", "/")
+    hints = [hint]
+    # 前端 data-testid 线索可能带 "loras/xxx.safetensors" 前缀，先按该目录精确解析
+    if "/" in clean:
+        head, tail = clean.split("/", 1)
+        if head in folder_paths.folder_names_and_paths and tail:
+            folders = folder_paths.folder_names_and_paths[head][0]
+            for idx in range(len(folders)):
+                try:
+                    return resolve_model(head, idx, tail)
+                except StoreError as exc:
+                    errors.append(str(exc))
+        hints.append(clean.rsplit("/", 1)[-1])
+    for cand in hints:
+        for directory in folder_paths.folder_names_and_paths:
+            if directory in FOLDER_BLACKLIST:
+                continue
+            folders = folder_paths.folder_names_and_paths[directory][0]
+            for idx in range(len(folders)):
+                try:
+                    return resolve_model(directory, idx, cand)
+                except StoreError as exc:
+                    errors.append(str(exc))
     raise StoreError(f"找不到模型文件: {hint}")
 
 

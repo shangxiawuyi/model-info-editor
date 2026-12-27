@@ -108,9 +108,15 @@ function extractTarget(li) {
     }
   }
   // 2. data-testid="tree-node-root/loras/xxx.safetensors" 含完整相对路径
+  //    拆分出目录与文件名，直接走 /get；含中文/括号的名称无缩略图时也能精确定位
   const tid = li.querySelector("[data-testid^='tree-node-root/']");
   if (tid) {
     const rel = tid.getAttribute("data-testid").slice("tree-node-root/".length);
+    const parts = rel.split("/").filter(Boolean);
+    const hint = parts.slice(1).join("/");
+    if (parts.length >= 2 && hint && MODEL_EXTS.test(hint)) {
+      return { directory: parts[0], path_index: 0, hint, exact: true };
+    }
     if (rel && MODEL_EXTS.test(rel)) {
       return { directory: "", path_index: 0, hint: rel, exact: false };
     }
