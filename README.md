@@ -1,8 +1,8 @@
 # Model Info Editor
 
-> Edit model / LoRA preview images and hover metadata directly from the ComfyUI Model Library context menu. No status bar or top-menu buttons are added.
+> Edit model / LoRA preview images and hover metadata from the ComfyUI Model Library context menu, and move / create folders for workflows in the sidebar. No status bar or top-menu buttons are added.
 
-在 ComfyUI 模型库的「模型 / LoRA」节点上右键，即可编辑该模型的预览图与悬停信息卡片。不添加状态栏、不占用顶部或侧边菜单。
+在 ComfyUI 模型库的「模型 / LoRA」节点上右键，即可编辑该模型的预览图与悬停信息卡片；在「工作流 → 浏览」中可右键或拖拽移动工作流、在空白处新建文件夹。不添加状态栏、不占用顶部或侧边菜单。
 
 ## 功能
 
@@ -15,6 +15,13 @@
 - **悬停展示**：鼠标悬停在模型库条目上时，信息卡片同时展示预览图与上述文字信息
 - **兼容性写法**：元数据落盘为同名 `.metadata.json`（无则新建、有则增量合并），同时双写 `notes`/`usage_hint`、`modelDescription`/`description`，兼容 ComfyUI-Manager 与 Model Library；预览图落盘为同名 `.png` / `.jpg` / `.webp`，符合 Model Library 预览规则
 - **保存后自动刷新**模型库；不改动其他插件或模型权重文件
+
+### 工作流侧边栏（v1.1.0 新增）
+
+- **右键移动**：「工作流 → 浏览」中右键任意工作流 →「移动到文件夹…」，从真实目录列表中选择目标文件夹（含当前层级子目录、同级与上一级）
+- **拖拽移动**：把工作流节点直接拖到目标文件夹（或该文件夹里的工作流）上松手即移动；拖到空白处弹出目标选择，拖拽时目标高亮；不影响 ComfyUI 原生「拖到画布打开」
+- **新建文件夹**：在浏览面板空白处右键 →「新建文件夹…」，按当前展开层级推断创建位置
+- **安全限制**：仅允许 `.json` 工作流，禁止目录穿越，目标同名不覆盖（409），创建文件夹过滤非法字符
 
 ## 安装
 
@@ -31,6 +38,8 @@
 2. 在任意模型 / LoRA 文件上右键，选择「修改预览信息」。
 3. 填写文字字段；点「选择图片…」从生图输出目录挑一张作为预览图，或使用「本地文件…」/ 拖拽 / 粘贴。
 4. 点「保存」，将鼠标悬停回该模型条目即可看到图文并茂的预览信息卡片。
+
+5. 切换到「工作流 → 浏览」：右键工作流选「移动到文件夹…」，或直接把它拖到目标文件夹；在空白处右键可「新建文件夹」。
 
 ## 文件落盘位置
 
@@ -49,7 +58,7 @@
 
 ## 安全说明
 
-- 所有写操作限定在 `folder_paths` 登记的模型目录内，带路径白名单、真实大小写归真、目录穿越校验与原子替换。
+- 模型写操作限定在 `folder_paths` 登记的模型目录内，带路径白名单、真实大小写归真、目录穿越校验与原子替换；工作流移动 / 新建文件夹限定在 `user/default/workflows` 内，禁止 `.`/`..` 与绝对路径，重名返回 409 不覆盖。
 - 不发起外部网络请求、不执行命令、不使用 `eval` / `exec`、无代码混淆。
 
 ## License

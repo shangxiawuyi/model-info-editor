@@ -50,6 +50,31 @@ const CSS = `
 .mie-thumb span{padding:5px 6px;font-size:11px;color:#ccc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .mie-picker-foot{padding:9px 14px;border-top:1px solid #4a4a4a;display:flex;align-items:center;justify-content:space-between;gap:8px;}
 .mie-picker-empty{padding:30px 10px;color:#999;text-align:center;grid-column:1/-1;}
+/* 工作流侧边栏移动 / 新建文件夹 */
+.wm-menu{position:fixed;z-index:100002;min-width:210px;max-height:360px;overflow:auto;
+        background:var(--comfy-menu-bg,#2b2b2b);color:var(--comfy-menu-text-color,#eee);
+        border:1px solid #5a5a5a;border-radius:7px;box-shadow:0 8px 24px rgba(0,0,0,.55);padding:4px;}
+      .wm-menu-head{padding:6px 10px 5px;font-size:11px;color:#999;border-bottom:1px solid #4a4a4a;margin-bottom:4px;}
+      .wm-menu-item{padding:7px 10px;border-radius:4px;cursor:pointer;display:flex;gap:8px;align-items:center;font-size:12px;}
+      .wm-menu-item:hover{background:#3d5585;}
+      .wm-menu-empty{padding:8px 10px;font-size:12px;color:#999;}
+      .wm-dialog-mask{position:fixed;inset:0;z-index:100004;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;}
+      .wm-dialog{width:min(380px,92vw);background:var(--comfy-menu-bg,#2b2b2b);color:var(--comfy-menu-text-color,#eee);
+        border:1px solid #5a5a5a;border-radius:9px;box-shadow:0 12px 36px rgba(0,0,0,.6);padding:14px 16px;font-size:13px;}
+      .wm-dialog-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;}
+      .wm-dialog-close{border:0;background:transparent;color:#aaa;font-size:19px;cursor:pointer;line-height:1;}
+      .wm-dialog-close:hover{color:#fff;}
+      .wm-dialog-sub{font-size:11px;color:#999;margin-bottom:10px;word-break:break-all;}
+      .wm-dialog-input{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #666;border-radius:5px;
+        background:rgba(0,0,0,.28);color:inherit;font-size:13px;outline:none;}
+      .wm-dialog-input:focus{border-color:#5a90ff;}
+      .wm-dialog-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px;}
+      .wm-btn{padding:6px 14px;border-radius:5px;border:1px solid #666;cursor:pointer;font-size:12px;color:inherit;background:#3a3a3a;}
+      .wm-btn:hover{background:#4a4a4a;}
+      .wm-btn.primary{background:#2f6feb;border-color:#5a90ff;color:#fff;}
+      .wm-btn.primary:hover{background:#4883f5;}
+      .wm-dialog-err{color:#ffb3b3;font-size:11px;min-height:15px;margin-top:6px;}
+      .wm-drop-target{outline:2px solid #5a90ff!important;outline-offset:-2px;background:rgba(90,144,255,.2)!important;border-radius:5px;}
 `;
 
 function addCss() {
@@ -130,9 +155,10 @@ function extractTarget(li) {
 
 /** 判断右键是否发生在模型库树区域内。 */
 function isInModelLibrary(e) {
-  if (e.target instanceof Element) {
-    if (e.target.closest(".model-lib-tree-explorer, li.tree-explorer-item, .node-content")) return true;
-  }
+  if (!(e.target instanceof Element)) return false;
+  // 工作流侧边栏（浏览/搜索）也使用 .node-content，必须先排除，避免抢掉原生右键菜单
+  if (e.target.closest(".comfyui-workflows-browse, .comfyui-workflows-search-panel")) return false;
+  if (e.target.closest(".model-lib-tree-explorer")) return true;
   const tree = document.querySelector(".model-lib-tree-explorer");
   if (!tree) return false;
   const r = tree.getBoundingClientRect();
@@ -512,10 +538,459 @@ async function openEditor(target) {
   document.body.appendChild(mask);
 }
 
+/* ===== 工作流侧边栏：移动 / 拖拽 / 新建文件夹（合并自 workflow-move-menu） ===== */
+function initWorkflowMove(showToast) {
+
+  const MENU_ATTR = "data-wm-item";
+  let cache = { time: 0, paths: [], workflows: [] };
+  let ctx = null;
+  let picker = null;
+
+  function closePicker() {
+    if (picker) {
+      picker.remove();
+      picker = null;
+    }
+  }
+
+  async function loadDirs(force) {
+    if (!force && Date.now() - cache.time < 8000 && cache.paths.length) {
+      return cache;
+    }
+    const [u, w] = await Promise.all([
+      fetch("/api/userdata?dir=workflows&recurse=true&split=false&full_info=true").then((r) =>
+        r.ok ? r.json() : []
+      ),
+      fetch("/api/workflows").then((r) => (r.ok ? r.json() : { data: [] })),
+    ]);
+    cache = {
+      time: Date.now(),
+      paths: (u || []).map((x) => x.path).filter((p) => typeof p === "string"),
+      workflows: (w && w.data) || [],
+    };
+    return cache;
+  }
+
+  function dirname(p) {
+    const i = p.lastIndexOf("/");
+    return i < 0 ? "" : p.slice(0, i);
+  }
+
+  /** 从扁平树 DOM 推导当前节点父文件夹链（步长 24px，顶层 8px） */
+  function parentChainFromDom(li, browse) {
+    const items = [...browse.querySelectorAll(".tree-explorer-item")];
+    const idx = items.indexOf(li);
+    if (idx < 0) return [];
+    const pad = parseFloat(li.style.paddingLeft) || 8;
+    const level = Math.max(0, Math.round((pad - 8) / 24));
+    const stack = [];
+    for (let i = 0; i < idx; i++) {
+      const el = items[i];
+      const p = parseFloat(el.style.paddingLeft) || 8;
+      const lv = Math.max(0, Math.round((p - 8) / 24));
+      if (lv >= level) continue;
+      stack[lv] = el.getAttribute("data-tree-node-type") === "folder"
+        ? (el.getAttribute("aria-label") || "").trim()
+        : "";
+      stack.length = lv + 1;
+    }
+    return stack.slice(0, level).filter(Boolean);
+  }
+
+  function levelOf(el) {
+    return Math.max(0, Math.round(((parseFloat(el.style.paddingLeft) || 8) - 8) / 24));
+  }
+
+  /** 从扁平树 DOM 推导某个节点（含自身）的完整路径链 */
+  function chainFromDom(li, browse) {
+    const items = [...browse.querySelectorAll(".tree-explorer-item")];
+    const idx = items.indexOf(li);
+    if (idx < 0) return [];
+    const level = levelOf(li);
+    const stack = [];
+    for (let i = 0; i <= idx; i++) {
+      const el = items[i];
+      const lv = levelOf(el);
+      if (lv > level) continue;
+      if (lv < level) {
+        if (stack[lv] !== undefined) stack.length = lv + 1;
+        continue;
+      }
+      stack[lv] = el.getAttribute("data-tree-node-type") === "folder"
+        ? (el.getAttribute("aria-label") || "").trim()
+        : "";
+      stack.length = lv + 1;
+    }
+    return stack.slice(0, level + 1).filter(Boolean);
+  }
+
+  /** 空白处右键：按最后一个可见条目推断目标文件夹 */
+  function blankTargetDir(e, browse) {
+    const items = [...browse.querySelectorAll(".tree-explorer-item")]
+      .filter((li) => li.getBoundingClientRect().top <= e.clientY + 2);
+    if (!items.length) return "";
+    return chainFromDom(items[items.length - 1], browse).join("/");
+  }
+
+  function refreshSidebar() {
+    const btn = document.querySelector('[data-testid="workflows-refresh-button"]');
+    if (btn) btn.click();
+    // ComfyUI 有时首刷仍带旧树，补一次延迟刷新确保源位置消失
+    setTimeout(() => btn?.click(), 320);
+  }
+
+  /** 新建文件夹弹窗 */
+  function showCreateDialog(targetDir) {
+    closePicker();
+    document.querySelectorAll(".wm-dialog-mask").forEach((n) => n.remove());
+    const mask = document.createElement("div");
+    mask.className = "wm-dialog-mask";
+    mask.innerHTML = '<div class="wm-dialog">' +
+      '<div class="wm-dialog-head"><b>新建文件夹</b><button type="button" class="wm-dialog-close">×</button></div>' +
+      '<div class="wm-dialog-sub"></div>' +
+      '<input class="wm-dialog-input" type="text" placeholder="输入文件夹名称" maxlength="80" />' +
+      '<div class="wm-dialog-err"></div>' +
+      '<div class="wm-dialog-foot"><button type="button" class="wm-btn cancel">取消</button><button type="button" class="wm-btn primary">创建</button></div>' +
+      '</div>';
+    const sub = mask.querySelector(".wm-dialog-sub");
+    const input = mask.querySelector(".wm-dialog-input");
+    const err = mask.querySelector(".wm-dialog-err");
+    sub.textContent = "位置：" + (targetDir || "工作流根目录");
+    const close = () => { ac.abort(); mask.remove(); };
+    const ac = new AbortController();
+    mask.querySelector(".wm-dialog-close").onclick = close;
+    mask.querySelector(".cancel").onclick = close;
+    mask.addEventListener("pointerdown", (ev) => { if (ev.target === mask) close(); }, { signal: ac.signal });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") close();
+      if (ev.key === "Enter") submit();
+    }, { signal: ac.signal });
+    async function submit() {
+      const name = input.value.trim();
+      if (!name) { err.textContent = "请输入文件夹名称"; return; }
+      err.textContent = "";
+      try {
+        const r = await fetch("/api/workflow-folder-create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dir: targetDir, name: name }),
+        });
+        if (!r.ok) {
+          const j = await r.json().catch(() => ({}));
+          err.textContent = j.error || ("创建失败 " + r.status);
+          return;
+        }
+        cache.time = 0;
+        close();
+        refreshSidebar();
+        showToast("已新建文件夹 " + name);
+      } catch (ex) {
+        err.textContent = ex.message || "创建失败";
+      }
+    }
+    mask.querySelector(".primary").onclick = submit;
+    document.body.appendChild(mask);
+    setTimeout(() => input.focus(), 0);
+  }
+
+  /** 解析某个工作流 DOM 条目对应的相对路径（相对 workflows/） */
+  async function resolveFromLi(li, browse) {
+    if (!li || !browse) return null;
+    const label = (li.getAttribute("aria-label") || "").trim();
+    if (!label) return null;
+
+    const data = await loadDirs(false);
+    const chain = parentChainFromDom(li, browse).join("/");
+    const wfs = data.workflows.filter((w) => typeof w.path === "string" && w.path.endsWith(".json"));
+    let hit = wfs.find((w) => dirname(w.path) === chain && w.name === label);
+    if (!hit) {
+      hit = wfs.find((w) => w.path === (chain ? chain + "/" : "") + label + ".json");
+    }
+    if (!hit) {
+      const sameName = wfs.filter((w) => w.name === label);
+      if (sameName.length === 1) hit = sameName[0];
+    }
+    if (!hit) return null;
+    return { srcPath: hit.path, fileName: hit.path.split("/").pop(), dir: dirname(hit.path) };
+  }
+
+  /** 解析右键命中的工作流文件相对路径（相对 workflows/） */
+  async function resolveContext(e) {
+    const li = e.target && e.target.closest
+      ? e.target.closest("li.tree-explorer-item[data-tree-node-type='node']")
+      : null;
+    if (!li) return null;
+    const browse = li.closest(".comfyui-workflows-browse, .comfyui-workflows-search-panel");
+    return resolveFromLi(li, browse);
+  }
+
+  /** 列出某目录下的一级文件夹 */
+  function subFoldersOf(paths, dir) {
+    const prefix = dir ? dir + "/" : "";
+    const set = new Set();
+    for (const p of paths) {
+      if (!p.startsWith(prefix)) continue;
+      const rest = p.slice(prefix.length);
+      const slash = rest.indexOf("/");
+      if (slash > 0) set.add(rest.slice(0, slash));
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, "zh"));
+  }
+
+  /** 构建选项：当前层级子文件夹 + 同级目录/上一级（当已在子目录时） */
+  async function foldersAtLevel(dir, force) {
+    const data = await loadDirs(force);
+    const options = [];
+    const children = subFoldersOf(data.paths, dir);
+    for (const f of children) {
+      options.push({ label: f, targetDir: dir ? dir + "/" + f : f, group: "current" });
+    }
+    if (dir) {
+      const up = dirname(dir);
+      options.push({ label: "↑ 上一级（" + (up || "根目录") + "）", targetDir: up, group: "sibling" });
+      for (const f of subFoldersOf(data.paths, up)) {
+        if (f === dir.split("/").pop()) continue;
+        options.push({ label: f, targetDir: up ? up + "/" + f : f, group: "sibling" });
+      }
+    }
+    return options;
+  }
+
+  function addRow(box, label, icon, onPick) {
+    const item = document.createElement("div");
+    item.className = "wm-menu-item";
+    item.innerHTML = '<i class="' + icon + '"></i><span></span>';
+    item.querySelector("span").textContent = label;
+    item.onclick = async (ev) => {
+      ev.stopPropagation();
+      closePicker();
+      await onPick();
+    };
+    box.appendChild(item);
+  }
+
+  function showPicker(x, y, options, onPick, headDir) {
+    closePicker();
+    const box = document.createElement("div");
+    box.className = "wm-menu";
+    const head = document.createElement("div");
+    head.className = "wm-menu-head";
+    const d = headDir === undefined ? (ctx ? ctx.dir : "") : headDir;
+    head.textContent = d ? "当前层级：" + d : "当前层级：工作流根目录";
+    box.appendChild(head);
+    if (!options.length) {
+      const empty = document.createElement("div");
+      empty.className = "wm-menu-empty";
+      empty.textContent = "当前层级没有文件夹";
+      box.appendChild(empty);
+    }
+    let lastGroup = null;
+    for (const opt of options) {
+      if (opt.group !== lastGroup && lastGroup !== null) {
+        const sep = document.createElement("div");
+        sep.className = "wm-menu-head";
+        sep.textContent = "同级 / 上级目录";
+        box.appendChild(sep);
+      }
+      lastGroup = opt.group;
+      addRow(box, opt.label, opt.group === "sibling" ? "pi pi-arrow-up-left" : "pi pi-folder",
+        () => onPick(opt.targetDir));
+    }
+    document.body.appendChild(box);
+    const rect = box.getBoundingClientRect();
+    box.style.left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 8)) + "px";
+    box.style.top = Math.max(4, Math.min(y, window.innerHeight - rect.height - 8)) + "px";
+    picker = box;
+    const ac = new AbortController();
+    box._wmAbort = ac;
+    document.addEventListener("pointerdown", (ev) => {
+      if (!box.contains(ev.target)) closePicker();
+    }, { signal: ac.signal, once: true });
+  }
+
+  async function performMove(info, targetDir) {
+    if (!info) return;
+    const folder = targetDir || "";
+    if (folder === info.dir) { showToast("已在目标文件夹"); return; }
+    const dest = (folder ? folder + "/" : "") + info.fileName;
+    try {
+      const r = await fetch("/api/workflow-move", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ src: info.srcPath, dest: dest }),
+      });
+      if (!r.ok) {
+        const txt = await r.text().catch(() => "");
+        throw new Error(r.status === 409 ? "目标文件夹已存在同名工作流" : (txt || "移动失败 " + r.status));
+      }
+      cache.time = 0;
+      refreshSidebar();
+      showToast("已移动到 " + (folder || "根目录"));
+    } catch (err) {
+      showToast(err.message || "移动失败", true);
+    }
+  }
+
+  async function moveTo(targetDir) {
+    await performMove(ctx, targetDir);
+  }
+
+  /* ===== 拖拽移动：把工作流节点直接拖到文件夹上 ===== */
+  let dragSrc = null;
+  let dropHigh = null;
+
+  function clearDropHighlight() {
+    if (dropHigh) { dropHigh.classList.remove("wm-drop-target"); dropHigh = null; }
+  }
+
+  function dropInfo(e) {
+    let el = e.target && e.target.closest ? e.target : null;
+    // ComfyUI 拖拽时会用 [data-pdnd-honey-pot] 浮层接管事件，按坐标穿透到真实节点
+    if (!el || el.closest("[data-pdnd-honey-pot]")) {
+      el = document.elementFromPoint(e.clientX, e.clientY);
+    }
+    if (!el) return null;
+    const browse = el.closest(".comfyui-workflows-browse");
+    if (!browse) return null;
+    const fileNode = el.closest("li.tree-explorer-item[data-tree-node-type='node']");
+    if (fileNode) {
+      // 拖到某个工作流上 = 移入它所在的文件夹
+      return { el: fileNode, dir: chainFromDom(fileNode, browse).join("/"), onFolder: true };
+    }
+    const folder = el.closest("li.tree-explorer-item[data-tree-node-type='folder']");
+    if (folder) return { el: folder, dir: chainFromDom(folder, browse).join("/"), onFolder: true };
+    if (el.closest("li.tree-explorer-item")) return null;
+    return { el: browse, dir: "", onFolder: false };
+  }
+
+  function setupDragDrop() {
+    document.addEventListener("dragstart", (e) => {
+      const li = e.target && e.target.closest
+        ? e.target.closest("li.tree-explorer-item[data-tree-node-type='node']")
+        : null;
+      const browse = li && li.closest(".comfyui-workflows-browse");
+      if (!browse) return;
+      // 不阻止原生 dragstart，保持「拖到画布打开」可用
+      dragSrc = { li, browse };
+    }, true);
+
+    document.addEventListener("dragover", (e) => {
+      if (!dragSrc) return;
+      const t = dropInfo(e);
+      if (!t) { clearDropHighlight(); return; }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropHigh !== t.el) {
+        clearDropHighlight();
+        dropHigh = t.el;
+        t.el.classList.add("wm-drop-target");
+      }
+    }, true);
+
+    document.addEventListener("drop", async (e) => {
+      if (!dragSrc) return;
+      const t = dropInfo(e);
+      if (!t) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const src = dragSrc;
+      const info = await resolveFromLi(src.li, src.browse);
+      clearDropHighlight();
+      dragSrc = null;
+      if (!info) { showToast("无法识别拖动的工作流", true); return; }
+      if (t.onFolder) {
+        await performMove(info, t.dir);
+      } else {
+        // 拖到空白处：弹目标选择（含根目录），避免误判层级
+        let opts = [{ label: "工作流根目录", targetDir: "", group: "current" }];
+        try {
+          opts = opts.concat(await foldersAtLevel("", false));
+        } catch (err) { showToast("读取目录失败", true); }
+        showPicker(e.clientX, e.clientY, opts, (d) => performMove(info, d), "");
+      }
+    }, true);
+
+    document.addEventListener("dragend", () => {
+      clearDropHighlight();
+      dragSrc = null;
+    }, true);
+  }
+
+  function clearInjected() {
+    document.querySelectorAll('[data-reka-menu-content] [data-wm-item="1"]').forEach((n) => n.remove());
+  }
+
+  function injectMenuItem(x, y) {
+    clearInjected();
+    const menu = document.querySelector('[data-reka-menu-content][role="menu"]');
+    if (!menu || !ctx) return false;
+    const item = document.createElement("div");
+    item.setAttribute(MENU_ATTR, "1");
+    item.setAttribute("role", "menuitem");
+    item.setAttribute("data-reka-collection-item", "");
+    item.setAttribute("tabindex", "-1");
+    item.className = "flex min-h-8 cursor-default items-center gap-2 rounded-md px-3 py-1.5 text-sm outline-none data-highlighted:bg-accent";
+    item.innerHTML = '<i class="icon-[lucide--folder-input]"></i><span class="min-w-0 flex-1"><span class="block truncate">移动到文件夹…</span></span>';
+    item.onclick = async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearInjected();
+      menu.close?.();
+      let folders = [];
+      try { folders = await foldersAtLevel(ctx.dir, false); } catch (err) { showToast("读取目录失败", true); }
+      showPicker(x, y, folders, moveTo);
+    };
+    menu.appendChild(item);
+    return true;
+  }
+
+  function init() {
+
+      setupDragDrop();
+      document.addEventListener("contextmenu", async (e) => {
+        closePicker();
+        clearInjected();
+        document.querySelectorAll(".wm-dialog-mask").forEach((n) => n.remove());
+        ctx = null;
+        const browse = e.target && e.target.closest
+          ? e.target.closest(".comfyui-workflows-browse")
+          : null;
+        if (!browse) return;
+        const onItem = !!e.target.closest("li.tree-explorer-item");
+        const onNode = !!e.target.closest("li.tree-explorer-item[data-tree-node-type='node']");
+        if (!onNode) {
+          // 文件夹与文件条目保留原生菜单；空白处无原生菜单，自建「新建文件夹」
+          if (onItem) return;
+          e.preventDefault();
+          showCreateDialog(blankTargetDir(e, browse));
+          return;
+        }
+        try {
+          ctx = await resolveContext(e);
+        } catch (err) {
+          console.warn("[workflow-move-menu] 解析右键目标失败", err);
+        }
+        if (!ctx) return;
+        const x = e.clientX, y = e.clientY;
+        let tries = 0;
+        const timer = setInterval(() => {
+          tries++;
+          if (injectMenuItem(x, y) || tries > 12) clearInterval(timer);
+        }, 25);
+      }, true);
+      document.addEventListener("pointerdown", (e) => {
+        if (picker && !picker.contains(e.target)) closePicker();
+      }, true);
+  }
+  return init;
+}
+
 app.registerExtension({
   name: "Comfy.ModelInfoEditor",
   init() {
     addCss();
+    initWorkflowMove(toast)();
 
     // 让原生模型库悬停卡片读取我们写入的 .metadata.json 文字信息
     try {
